@@ -95,6 +95,16 @@ const MealCard: React.FC<{ meal: Meal, onEdit: (meal: Meal) => void, onDelete: (
   );
 };
 
+type IngredientFormData = {
+    name: string;
+    servings: string; // How many servings of this ingredient are used
+    caloriesPerServing: string;
+    proteinPerServing: string;
+    carbsPerServing: string;
+    fatPerServing: string;
+};
+
+
 const MealFormModal: React.FC<{
   meal: Meal | null;
   onSave: (mealData: Omit<Meal, 'id'>, id?: string) => void;
@@ -102,22 +112,26 @@ const MealFormModal: React.FC<{
 }> = ({ meal, onSave, onClose }) => {
     const [name, setName] = useState(meal?.name || '');
     const [servings, setServings] = useState(meal?.servings || 1);
-    const [ingredients, setIngredients] = useState<Omit<Ingredient, 'id' | 'calories' | 'protein' | 'carbs' | 'fat'>[]>(
-      meal?.ingredients.map(({id, calories, protein, carbs, fat, ...rest}) => rest) || [{ name: '', quantity: 0, unit: '' }]
+    const [ingredients, setIngredients] = useState<IngredientFormData[]>(
+      meal?.ingredients.map(ing => ({
+        name: ing.name,
+        servings: String(ing.quantity),
+        // Reverse calculate per-serving values for editing
+        caloriesPerServing: ing.quantity > 0 ? String(ing.calories / ing.quantity) : '0',
+        proteinPerServing: ing.quantity > 0 ? String(ing.protein / ing.quantity) : '0',
+        carbsPerServing: ing.quantity > 0 ? String(ing.carbs / ing.quantity) : '0',
+        fatPerServing: ing.quantity > 0 ? String(ing.fat / ing.quantity) : '0',
+      })) || [{ name: '', servings: '', caloriesPerServing: '', proteinPerServing: '', carbsPerServing: '', fatPerServing: '' }]
     );
-    const [calories, setCalories] = useState(meal?.caloriesPerServing || 0);
-    const [protein, setProtein] = useState(meal?.proteinPerServing || 0);
-    const [carbs, setCarbs] = useState(meal?.carbsPerServing || 0);
-    const [fat, setFat] = useState(meal?.fatPerServing || 0);
 
-    const handleIngredientChange = (index: number, field: keyof Omit<Ingredient, 'id' | 'calories' | 'protein' | 'carbs' | 'fat'>, value: string | number) => {
+    const handleIngredientChange = (index: number, field: keyof IngredientFormData, value: string) => {
         const newIngredients = [...ingredients];
-        (newIngredients[index] as any)[field] = value;
+        newIngredients[index][field] = value;
         setIngredients(newIngredients);
     };
 
     const addIngredient = () => {
-        setIngredients([...ingredients, { name: '', quantity: 0, unit: '' }]);
+        setIngredients([...ingredients, { name: '', servings: '', caloriesPerServing: '', proteinPerServing: '', carbsPerServing: '', fatPerServing: '' }]);
     };
     
     const removeIngredient = (index: number) => {
@@ -126,14 +140,53 @@ const MealFormModal: React.FC<{
 
     const handleSubmit = (e: React.FormEvent) => {
         e.preventDefault();
+
+        const numServings = Number(servings) || 1;
+        
+        let totalCalories = 0;
+        let totalProtein = 0;
+        let totalCarbs = 0;
+        let totalFat = 0;
+
+        const finalIngredients: Ingredient[] = ingredients
+            .filter(ing => ing.name.trim() !== '')
+            .map(ing => {
+                const ingServings = Number(ing.servings) || 0;
+                const ingCalsPerServing = Number(ing.caloriesPerServing) || 0;
+                const ingProteinPerServing = Number(ing.proteinPerServing) || 0;
+                const ingCarbsPerServing = Number(ing.carbsPerServing) || 0;
+                const ingFatPerServing = Number(ing.fatPerServing) || 0;
+
+                const ingTotalCalories = ingServings * ingCalsPerServing;
+                const ingTotalProtein = ingServings * ingProteinPerServing;
+                const ingTotalCarbs = ingServings * ingCarbsPerServing;
+                const ingTotalFat = ingServings * ingFatPerServing;
+
+                totalCalories += ingTotalCalories;
+                totalProtein += ingTotalProtein;
+                totalCarbs += ingTotalCarbs;
+                totalFat += ingTotalFat;
+
+                return {
+                    id: crypto.randomUUID(),
+                    name: ing.name,
+                    quantity: ingServings,
+                    unit: 'serving(s)',
+                    calories: ingTotalCalories,
+                    protein: ingTotalProtein,
+                    carbs: ingTotalCarbs,
+                    fat: ingTotalFat,
+                };
+            });
+
         const mealData = {
             name,
-            servings,
-            ingredients: ingredients.map(ing => ({...ing, id: crypto.randomUUID(), calories: 0, protein: 0, carbs: 0, fat: 0 })),
-            caloriesPerServing: calories,
-            proteinPerServing: protein,
-            carbsPerServing: carbs,
-            fatPerServing: fat,
+            servings: numServings,
+            ingredients: finalIngredients,
+            caloriesPerServing: numServings > 0 ? totalCalories / numServings : 0,
+            proteinPerServing: numServings > 0 ? totalProtein / numServings : 0,
+            carbsPerServing: numServings > 0 ? totalCarbs / numServings : 0,
+            fatPerServing: numServings > 0 ? totalFat / numServings : 0,
         };
         onSave(mealData, meal?.id);
     };
@@ -146,33 +199,43 @@ const MealFormModal: React.FC<{
                   <button onClick={onClose}><Icon name="close" /></button>
                 </div>
                 <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto pr-2 space-y-4 pt-4">
-                  <div>
-                    <label>Name</label>
-                    <input type="text" value={name} onChange={e => setName(e.target.value)} required className="w-full mt-1 p-2 border rounded bg-slate-50" />
-                  </div>
-                  <div>
-                    <label>Servings</label>
-                    <input type="number" min="1" value={servings} onChange={e => setServings(Number(e.target.value))} required className="w-full mt-1 p-2 border rounded bg-slate-50" />
-                  </div>
-                  
-                  <h4 className="font-semibold mt-4">Nutrition per Serving</h4>
                   <div className="grid grid-cols-2 gap-4">
-                    <div><label>Calories</label><input type="number" min="0" value={calories} onChange={e => setCalories(Number(e.target.value))} required className="w-full mt-1 p-2 border rounded bg-slate-50" /></div>
-                    <div><label>Protein (g)</label><input type="number" min="0" value={protein} onChange={e => setProtein(Number(e.target.value))} required className="w-full mt-1 p-2 border rounded bg-slate-50" /></div>
-                    <div><label>Carbs (g)</label><input type="number" min="0" value={carbs} onChange={e => setCarbs(Number(e.target.value))} required className="w-full mt-1 p-2 border rounded bg-slate-50" /></div>
-                    <div><label>Fat (g)</label><input type="number" min="0" value={fat} onChange={e => setFat(Number(e.target.value))} required className="w-full mt-1 p-2 border rounded bg-slate-50" /></div>
+                    <div className="col-span-2 sm:col-span-1">
+                      <label htmlFor="mealName" className="block text-sm font-medium text-text-secondary mb-1">Meal Name</label>
+                      <input id="mealName" type="text" value={name} onChange={e => setName(e.target.value)} required className="w-full p-2 border rounded bg-slate-50" />
+                    </div>
+                    <div>
+                      <label htmlFor="servings" className="block text-sm font-medium text-text-secondary mb-1">Total Servings in Recipe</label>
+                      <input id="servings" type="number" min="1" value={servings} onChange={e => setServings(Number(e.target.value))} required className="w-full p-2 border rounded bg-slate-50" />
+                    </div>
                   </div>
                   
-                  <h4 className="font-semibold mt-4">Ingredients</h4>
+                  <h4 className="font-semibold pt-2 border-t">Ingredients</h4>
+                  <div className="space-y-3">
                   {ingredients.map((ing, i) => (
-                      <div key={i} className="flex items-end gap-2">
-                          <div className="flex-1"><label className="text-sm">Name</label><input type="text" value={ing.name} onChange={e => handleIngredientChange(i, 'name', e.target.value)} required className="w-full mt-1 p-2 border rounded bg-slate-50" /></div>
-                          <div className="w-1/4"><label className="text-sm">Qty</label><input type="number" min="0" step="any" value={ing.quantity} onChange={e => handleIngredientChange(i, 'quantity', Number(e.target.value))} required className="w-full mt-1 p-2 border rounded bg-slate-50" /></div>
-                          <div className="w-1/4"><label className="text-sm">Unit</label><input type="text" value={ing.unit} onChange={e => handleIngredientChange(i, 'unit', e.target.value)} required className="w-full mt-1 p-2 border rounded bg-slate-50" /></div>
-                          <button type="button" onClick={() => removeIngredient(i)} className="text-red-500 mb-2"><Icon name="trash" /></button>
+                      <div key={i} className="p-3 border rounded-md space-y-3 bg-slate-50/50 relative">
+                        <button type="button" onClick={() => removeIngredient(i)} className="absolute top-2 right-2 text-red-500 hover:text-red-700 p-1 rounded-full">
+                          <Icon name="close" className="w-4 h-4" />
+                        </button>
+                          
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                              <div className="sm:col-span-2"><label className="text-sm font-medium">Name</label><input type="text" placeholder="e.g. Chicken Breast" value={ing.name} onChange={e => handleIngredientChange(i, 'name', e.target.value)} required className="w-full mt-1 p-2 border rounded bg-white" /></div>
+                              <div className="sm:col-span-1"><label className="text-sm font-medium">Servings Used</label><input type="number" min="0" step="any" placeholder="e.g. 2.5" value={ing.servings} onChange={e => handleIngredientChange(i, 'servings', e.target.value)} required className="w-full mt-1 p-2 border rounded bg-white" /></div>
+                          </div>
+
+                          <div className="pt-2">
+                            <p className="text-sm font-medium text-text-secondary mb-1">Nutrition per Ingredient Serving:</p>
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                              <div><label className="text-sm">Calories</label><input type="number" min="0" value={ing.caloriesPerServing} onChange={e => handleIngredientChange(i, 'caloriesPerServing', e.target.value)} required className="w-full mt-1 p-2 border rounded bg-white" /></div>
+                              <div><label className="text-sm">Protein (g)</label><input type="number" min="0" value={ing.proteinPerServing} onChange={e => handleIngredientChange(i, 'proteinPerServing', e.target.value)} required className="w-full mt-1 p-2 border rounded bg-white" /></div>
+                              <div><label className="text-sm">Carbs (g)</label><input type="number" min="0" value={ing.carbsPerServing} onChange={e => handleIngredientChange(i, 'carbsPerServing', e.target.value)} required className="w-full mt-1 p-2 border rounded bg-white" /></div>
+                              <div><label className="text-sm">Fat (g)</label><input type="number" min="0" value={ing.fatPerServing} onChange={e => handleIngredientChange(i, 'fatPerServing', e.target.value)} required className="w-full mt-1 p-2 border rounded bg-white" /></div>
+                            </div>
+                          </div>
                       </div>
                   ))}
-                  <button type="button" onClick={addIngredient} className="text-primary text-sm font-semibold">+ Add Ingredient</button>
+                  </div>
+                  <button type="button" onClick={addIngredient} className="text-primary text-sm font-semibold mt-2">+ Add Ingredient</button>
 
                   <div className="flex justify-end gap-2 mt-6 pt-4 border-t">
                       <button type="button" onClick={onClose} className="px-4 py-2 rounded text-text-secondary">Cancel</button>

@@ -1,4 +1,3 @@
-
 export enum Tab {
   Tracker = 'Tracker',
   Meals = 'Meals',
@@ -18,7 +17,7 @@ export interface Ingredient {
 }
 
 export interface Meal {
-  id: string;
+  id:string;
   name: string;
   servings: number;
   ingredients: Ingredient[];
@@ -50,4 +49,17 @@ export interface Goals {
 
 export interface WeeklyPlan {
   [mealId: string]: number; // mealId: numberOfServings
+}
+
+// Types for the new smart grocery list
+export interface GroceryItem {
+  id: string;
+  text: string;
+  completed: boolean;
+  mealSource?: string; // e.g., "Chicken Stir-fry"
+}
+
+export interface GroceryCategory {
+  category: string;
+  items: GroceryItem[];
 }

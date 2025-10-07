@@ -1,22 +1,100 @@
-import React, { useState, useMemo } from 'react';
-import { type Meal, type WeeklyPlan } from '../types';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
+import { type Meal, type WeeklyPlan, type GroceryCategory, type GroceryItem } from '../types';
 import { Icon } from '../components/Icon';
 import { useLocalStorage } from '../hooks/useLocalStorage';
+import { categorizeGroceryList } from '../services/geminiService';
 
 interface GroceryListTabProps {
   meals: Meal[];
 }
 
+const LoadingSpinner: React.FC = () => (
+    <div className="flex flex-col items-center justify-center text-center p-8 space-y-3">
+        <div className="w-8 h-8 border-4 border-primary border-t-transparent rounded-full animate-spin"></div>
+        <p className="text-text-secondary text-sm">AI is categorizing your list...</p>
+    </div>
+);
+
 export const GroceryListTab: React.FC<GroceryListTabProps> = ({ meals }) => {
   const [weeklyPlan, setWeeklyPlan] = useLocalStorage<WeeklyPlan>('nutritrack-weeklyPlan', {});
-  const [manualList, setManualList] = useLocalStorage<{ id: string; text: string; completed: boolean }[]>('nutritrack-manualList', []);
-  const [isModalOpen, setIsModalOpen] = useState(false);
-  const [newItemText, setNewItemText] = useState('');
+  const [manualItems, setManualItems] = useLocalStorage<GroceryItem[]>('nutritrack-manualItems', []);
+  const [categorizedList, setCategorizedList] = useState<GroceryCategory[]>([]);
+  const [isCategorizing, setIsCategorizing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const [isAddMealModalOpen, setIsAddMealModalOpen] = useState(false);
+  const [isAddItemModalOpen, setIsAddItemModalOpen] = useState(false);
+
+  const combinedList = useMemo(() => {
+    const generatedItems: GroceryItem[] = [];
+    Object.entries(weeklyPlan).forEach(([mealId, servings]) => {
+      const meal = meals.find(m => m.id === mealId);
+      if (meal) {
+        meal.ingredients.forEach(ing => {
+            const totalQuantity = ing.quantity * servings;
+            // Simple check to avoid "0 serving(s)"
+            if (totalQuantity > 0) {
+                 generatedItems.push({
+                    id: `${mealId}-${ing.id}`,
+                    text: `${totalQuantity.toLocaleString()} ${ing.unit} ${ing.name}`,
+                    completed: false,
+                    mealSource: meal.name
+                });
+            }
+        });
+      }
+    });
+    return [...generatedItems, ...manualItems];
+  }, [weeklyPlan, meals, manualItems]);
+
+  const runCategorization = useCallback(async () => {
+      if (combinedList.length === 0) {
+          setCategorizedList([]);
+          return;
+      }
+      setIsCategorizing(true);
+      setError(null);
+      try {
+        const itemTexts = combinedList.map(item => item.text);
+        const response = await categorizeGroceryList(itemTexts);
+        const parsedCategories: { category: string; items: string[] }[] = JSON.parse(response.text.trim());
+        
+        // Map the categorized text back to our GroceryItem objects
+        const newCategorizedList = parsedCategories.map(cat => ({
+            ...cat,
+            items: cat.items.map(itemText => {
+                const originalItem = combinedList.find(item => item.text === itemText);
+                return originalItem || { id: crypto.randomUUID(), text: itemText, completed: false };
+            }).filter(item => item !== undefined) // Filter out any potential misses
+        }));
+        setCategorizedList(newCategorizedList);
+
+      } catch (e) {
+          console.error(e);
+          setError("AI categorization failed. Displaying uncategorized list.");
+          // Fallback to uncategorized list on error
+          setCategorizedList([{ category: "All Items", items: combinedList }]);
+      } finally {
+          setIsCategorizing(false);
+      }
+  }, [combinedList]);
+
+  useEffect(() => {
+    runCategorization();
+  }, [runCategorization]);
 
   const addMealToPlan = (mealId: string, servings: number) => {
     setWeeklyPlan(prev => ({ ...prev, [mealId]: (prev[mealId] || 0) + servings }));
   };
   
+  const updateMealServings = (mealId: string, servings: number) => {
+    if (servings > 0) {
+        setWeeklyPlan(prev => ({...prev, [mealId]: servings}));
+    } else {
+        removeMealFromPlan(mealId);
+    }
+  };
+
   const removeMealFromPlan = (mealId: string) => {
     setWeeklyPlan(prev => {
       const newPlan = { ...prev };
@@ -25,118 +103,130 @@ export const GroceryListTab: React.FC<GroceryListTabProps> = ({ meals }) => {
     });
   };
 
-  const handleAddManualItem = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (newItemText.trim()) {
-      setManualList([...manualList, { id: crypto.randomUUID(), text: newItemText.trim(), completed: false }]);
-      setNewItemText('');
+  const handleAddItem = (text: string) => {
+    if (text.trim()) {
+      setManualItems([...manualItems, { id: crypto.randomUUID(), text: text.trim(), completed: false }]);
     }
   };
 
-  const toggleManualItem = (id: string) => {
-    setManualList(manualList.map(item => item.id === id ? { ...item, completed: !item.completed } : item));
+  const toggleItemCompletion = (id: string) => {
+    const updateList = (list: GroceryItem[]) => list.map(item => item.id === id ? { ...item, completed: !item.completed } : item);
+    
+    setManualItems(updateList);
+    // Note: Generated items completion is handled in-memory via the categorizedList state,
+    // as they are not persisted in local storage. This is a design choice for simplicity.
+    // We update the visual state directly.
+    setCategorizedList(prev => prev.map(cat => ({
+        ...cat,
+        items: cat.items.map(item => item.id === id ? { ...item, completed: !item.completed } : item)
+    })));
   };
   
   const deleteManualItem = (id: string) => {
-    setManualList(manualList.filter(item => item.id !== id));
+    setManualItems(manualItems.filter(item => item.id !== id));
   };
 
-  const generatedList = useMemo(() => {
-    const allIngredients: { [key: string]: { quantity: number; unit: string; name: string } } = {};
-    Object.entries(weeklyPlan).forEach(([mealId, servings]) => {
-      const meal = meals.find(m => m.id === mealId);
-      if (meal) {
-        meal.ingredients.forEach(ingredient => {
-          const key = `${ingredient.name.trim().toLowerCase()}|${ingredient.unit.trim().toLowerCase()}`;
-          if (allIngredients[key]) {
-            allIngredients[key].quantity += ingredient.quantity * servings;
-          } else {
-            allIngredients[key] = {
-              quantity: ingredient.quantity * servings,
-              unit: ingredient.unit,
-              name: ingredient.name,
-            };
-          }
-        });
-      }
-    });
-    return Object.values(allIngredients).sort((a, b) => a.name.localeCompare(b.name));
-  }, [weeklyPlan, meals]);
+  const clearCompleted = () => {
+    setManualItems(manualItems.filter(item => !item.completed));
+  }
+
+  const resetList = () => {
+    setWeeklyPlan({});
+    setManualItems([]);
+  }
 
   return (
-    <div className="p-4 space-y-6">
-      <section className="bg-surface rounded-lg shadow p-4">
-        <div className="flex justify-between items-center pb-2 border-b">
-          <h2 className="text-lg font-bold">Weekly Meal Plan</h2>
-          <button onClick={() => setIsModalOpen(true)} className="bg-primary text-white rounded-full p-1.5 shadow">
-            <Icon name="plus" className="w-5 h-5" />
+    <div className="p-4 space-y-6 pb-24">
+      {/* Weekly Plan Section */}
+      <section>
+        <div className="flex justify-between items-center mb-3">
+          <h2 className="text-xl font-bold text-text-primary">Meal Plan</h2>
+          <button onClick={() => setIsAddMealModalOpen(true)} className="bg-primary text-white rounded-full p-2 shadow-lg">
+            <Icon name="plus" />
           </button>
         </div>
-        <div className="mt-4 space-y-2">
-          {Object.keys(weeklyPlan).length > 0 ? (
-            Object.entries(weeklyPlan).map(([mealId, servings]) => {
-              const meal = meals.find(m => m.id === mealId);
-              return meal ? (
-                <div key={mealId} className="flex justify-between items-center text-sm">
-                  <p>{meal.name} ({servings} servings)</p>
-                  <button onClick={() => removeMealFromPlan(mealId)} className="text-red-500"><Icon name="trash" className="w-5 h-5"/></button>
-                </div>
-              ) : null;
-            })
-          ) : <p className="text-text-secondary text-center text-sm py-2">No meals planned yet.</p>}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {Object.keys(weeklyPlan).length > 0 ? (
+                Object.entries(weeklyPlan).map(([mealId, servings]) => {
+                const meal = meals.find(m => m.id === mealId);
+                return meal ? (
+                    <div key={mealId} className="bg-surface rounded-lg shadow p-3">
+                        <div className="flex justify-between items-start">
+                            <p className="font-semibold text-text-primary">{meal.name}</p>
+                            <button onClick={() => removeMealFromPlan(mealId)} className="text-red-500 hover:text-red-700"><Icon name="close" className="w-5 h-5"/></button>
+                        </div>
+                        <div className="flex items-center gap-2 mt-2">
+                            <label className="text-sm text-text-secondary">Servings:</label>
+                            <input 
+                                type="number" 
+                                value={servings} 
+                                onChange={(e) => updateMealServings(mealId, parseInt(e.target.value))}
+                                className="w-16 p-1 border rounded bg-slate-50 text-sm"
+                                min="1"
+                            />
+                        </div>
+                    </div>
+                ) : null;
+                })
+            ) : <p className="text-text-secondary text-center text-sm py-4 col-span-full">Tap '+' to add meals to your plan.</p>}
         </div>
       </section>
 
-      <section className="bg-surface rounded-lg shadow p-4">
-        <h2 className="text-lg font-bold pb-2 border-b">Generated Grocery List</h2>
-        <div className="mt-4">
-          {generatedList.length > 0 ? (
-            <ul className="space-y-2">
-              {generatedList.map((item, index) => (
-                <li key={index} className="flex justify-between text-sm border-b pb-1 last:border-0">
-                  <span className="capitalize">{item.name}</span>
-                  <span className="text-text-secondary">{`${item.quantity.toLocaleString()} ${item.unit}`}</span>
-                </li>
-              ))}
-            </ul>
-          ) : <p className="text-text-secondary text-center text-sm py-2">List will appear here once meals are planned.</p>}
+      {/* Grocery List Section */}
+      <section>
+        <div className="flex justify-between items-center mb-3">
+            <h2 className="text-xl font-bold text-text-primary">Grocery List</h2>
+            <div className="flex items-center gap-3">
+                <button onClick={clearCompleted} className="flex items-center gap-1 text-sm text-primary font-semibold"><Icon name="refresh" className="w-4 h-4" /> Clear Completed</button>
+                <button onClick={resetList} className="flex items-center gap-1 text-sm text-red-500 font-semibold"><Icon name="x-circle" className="w-4 h-4" /> Reset</button>
+            </div>
         </div>
-      </section>
-
-       <section className="bg-surface rounded-lg shadow p-4">
-        <h2 className="text-lg font-bold pb-2 border-b">Manual Additions</h2>
-        <form onSubmit={handleAddManualItem} className="flex gap-2 mt-4">
-          <input 
-            type="text" 
-            value={newItemText}
-            onChange={e => setNewItemText(e.target.value)}
-            placeholder="e.g., Paper towels"
-            className="flex-grow p-2 border rounded-md bg-slate-50"
-          />
-          <button type="submit" className="bg-secondary text-white font-bold p-2 rounded-md">Add</button>
-        </form>
-        <div className="mt-4">
-          {manualList.length > 0 ? (
-             <ul className="space-y-2">
-              {manualList.map(item => (
-                <li key={item.id} className="flex items-center justify-between text-sm">
-                  <span className="flex items-center gap-2">
-                    <input type="checkbox" checked={item.completed} onChange={() => toggleManualItem(item.id)} className="h-4 w-4 rounded border-gray-300 text-primary focus:ring-primary"/>
-                    <span className={item.completed ? 'line-through text-text-secondary' : ''}>{item.text}</span>
-                  </span>
-                  <button onClick={() => deleteManualItem(item.id)} className="text-red-500"><Icon name="trash" className="w-5 h-5"/></button>
-                </li>
-              ))}
-            </ul>
-          ) : <p className="text-text-secondary text-center text-sm py-2">No manual items added yet.</p>}
+        <div className="bg-surface rounded-lg shadow p-4 space-y-4">
+            {isCategorizing && <LoadingSpinner />}
+            {!isCategorizing && error && <p className="text-red-500 text-center">{error}</p>}
+            {!isCategorizing && categorizedList.length > 0 ? (
+                categorizedList.map(category => (
+                    <div key={category.category}>
+                        <h3 className="font-bold text-lg text-primary border-b-2 border-primary/50 pb-1 mb-2">{category.category}</h3>
+                        <ul className="space-y-2">
+                            {category.items.map(item => (
+                                <li key={item.id} className="flex items-center justify-between">
+                                    <div className="flex items-center gap-3">
+                                        <input 
+                                            type="checkbox" 
+                                            checked={item.completed} 
+                                            onChange={() => toggleItemCompletion(item.id)}
+                                            className="h-5 w-5 rounded border-gray-300 text-primary focus:ring-primary"
+                                        />
+                                        <div>
+                                            <p className={`capitalize ${item.completed ? 'line-through text-text-secondary' : 'text-text-primary'}`}>{item.text}</p>
+                                            {item.mealSource && <p className="text-xs text-secondary">{item.mealSource}</p>}
+                                        </div>
+                                    </div>
+                                    {!item.mealSource && ( // Only show trash for manual items
+                                        <button onClick={() => deleteManualItem(item.id)} className="text-red-500"><Icon name="trash" className="w-5 h-5"/></button>
+                                    )}
+                                </li>
+                            ))}
+                        </ul>
+                    </div>
+                ))
+            ) : !isCategorizing && <p className="text-text-secondary text-center py-6">Your shopping list is empty.</p>}
         </div>
       </section>
       
-      {isModalOpen && <AddMealToPlanModal meals={meals} onAdd={addMealToPlan} onClose={() => setIsModalOpen(false)} />}
+      {/* Modals */}
+      <button onClick={() => setIsAddItemModalOpen(true)} className="fixed bottom-24 right-4 bg-secondary text-white rounded-full p-4 shadow-lg z-10">
+        <Icon name="plus" />
+      </button>
+
+      {isAddMealModalOpen && <AddMealToPlanModal meals={meals} onAdd={addMealToPlan} onClose={() => setIsAddMealModalOpen(false)} />}
+      {isAddItemModalOpen && <AddItemModal onAdd={handleAddItem} onClose={() => setIsAddItemModalOpen(false)} />}
     </div>
   );
 };
 
+// Add Meal to Plan Modal (Re-used from original)
 const AddMealToPlanModal: React.FC<{
   meals: Meal[];
   onAdd: (mealId: string, servings: number) => void;
@@ -190,4 +280,44 @@ const AddMealToPlanModal: React.FC<{
       </div>
     </div>
   );
+};
+
+// New Add Manual Item Modal
+const AddItemModal: React.FC<{
+  onAdd: (text: string) => void;
+  onClose: () => void;
+}> = ({ onAdd, onClose }) => {
+    const [text, setText] = useState('');
+    const handleSubmit = (e: React.FormEvent) => {
+        e.preventDefault();
+        onAdd(text);
+        onClose();
+    };
+
+    return (
+        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-20">
+            <div className="bg-surface rounded-lg shadow-xl p-6 w-full max-w-sm m-4">
+                <form onSubmit={handleSubmit}>
+                    <h3 className="text-lg font-bold mb-4">Add Item to List</h3>
+                    <div>
+                        <label htmlFor="itemText" className="block text-sm font-medium text-text-secondary mb-1">Item Name</label>
+                        <input
+                            id="itemText"
+                            type="text"
+                            value={text}
+                            onChange={e => setText(e.target.value)}
+                            placeholder="e.g., Paper towels"
+                            className="w-full p-2 border rounded-md bg-slate-50"
+                            required
+                            autoFocus
+                        />
+                    </div>
+                    <div className="flex justify-end gap-2 mt-6">
+                        <button type="button" onClick={onClose} className="px-4 py-2 rounded-md text-text-secondary">Cancel</button>
+                        <button type="submit" className="px-4 py-2 rounded-md bg-secondary text-white">Add Item</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    );
 };
